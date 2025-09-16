@@ -196,3 +196,52 @@ resource "azurerm_key_vault_secret" "law_id" {
     azurerm_key_vault_access_policy.terraform_access
   ]
 }
+
+# Store target subscriptions for multi-subscription support
+resource "azurerm_key_vault_secret" "target_subscriptions" {
+  count        = length(var.target_subscriptions) > 0 ? 1 : 0
+  name         = "target-subscriptions"
+  value        = jsonencode(var.target_subscriptions)
+  key_vault_id = azurerm_key_vault.kv.id
+  
+  depends_on = [
+    azurerm_key_vault_access_policy.terraform_access
+  ]
+}
+
+# Store Management Group ID if provided
+resource "azurerm_key_vault_secret" "management_group_id" {
+  count        = var.management_group_id != "" ? 1 : 0
+  name         = "management-group-id"
+  value        = var.management_group_id
+  key_vault_id = azurerm_key_vault.kv.id
+  
+  depends_on = [
+    azurerm_key_vault_access_policy.terraform_access
+  ]
+}
+
+# Multi-subscription cost export schedules
+resource "azurerm_cost_management_export_subscription" "multi_sub_exports" {
+  for_each        = var.target_subscriptions != null ? toset(var.target_subscriptions) : toset([])
+  name            = "costExport-${substr(each.value, -8, -1)}"
+  subscription_id = each.value
+  time_frame      = "Daily"
+  recurrence_interval = "Day"
+  storage_container_id = azurerm_storage_container.export_container.id
+
+  export {
+    type      = "ActualCost"
+    timeframe = "MonthToDate"
+    delivery {
+      container_id       = azurerm_storage_container.export_container.id
+      delivery_type      = "StorageAccount"
+      storage_account_id = azurerm_storage_account.cost_export_sa.id
+    }
+  }
+
+  time_period {
+    start_date = "2025-01-01"
+    end_date   = "2025-12-31"
+  }
+}

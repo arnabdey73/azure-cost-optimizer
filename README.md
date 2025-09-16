@@ -3,8 +3,54 @@
 ![Azure Cost Optimizer](https://img.shields.io/badge/Azure-Cost%20Optimizer-0078D4?logo=microsoft-azure)
 ![Python](https://img.shields.io/badge/Python-3.8+-3776AB?logo=python&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-1.5+-7B42BC?logo=terraform&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-Supported-0078D6?logo=windows&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-Supported-FCC624?logo=linux&logoColor=black)
 
-A comprehensive solution for optimizing Azure costs through automated analysis of cost data, detection of idle resources, and recommendation generation for cost savings.
+An enterprise-grade solution for optimizing Azure costs through automated analysis, real-time alerting, and intelligent recommendations. Now with full Windows support and Phase 1 enterprise features!
+
+## 🚀 Phase 1 Features (Now Available!)
+
+### Enterprise Cost Optimization
+- **Multi-Subscription Support**: Manage costs across multiple Azure subscriptions
+- **Real-Time Alerting**: Instant notifications via Slack, Teams, or email
+- **Intelligent Anomaly Detection**: Advanced algorithms to identify cost spikes
+- **Resource Tagging Compliance**: Automated enforcement of tagging policies
+- **Comprehensive Reporting**: Detailed cost analysis and optimization recommendations
+
+### Advanced Automation
+- **Azure Policy Integration**: Enforce governance and compliance across subscriptions  
+- **Automated Resource Actions**: Shut down idle VMs and clean up orphaned resources
+- **Budget Management**: Automated budget creation and threshold monitoring
+- **Notification System**: Multi-channel alerts for cost anomalies and optimization opportunities
+
+### Enterprise Security & Compliance
+- **Azure Key Vault Integration**: Secure credential and secret management
+- **Managed Identity Support**: Secure authentication without stored credentials
+- **Private Endpoints**: Secure network connectivity for enterprise environments
+- **RBAC Integration**: Fine-grained access control and permission management
+
+### Windows & Cross-Platform Support
+- **Native Windows Support**: PowerShell and batch deployment scripts
+- **Cross-Platform Compatibility**: Works on Windows, Linux, and macOS
+- **Easy Installation**: Multiple deployment options for different user preferences
+
+## 🏃‍♂️ Quick Start (Windows)
+
+### Option 1: One-Click PowerShell Deployment
+```powershell
+# Clone and deploy in one command
+git clone https://github.com/your-repo/azure-cost-optimizer.git
+cd azure-cost-optimizer
+.\scripts\deploy_phase1.ps1 -SubscriptionId "your-sub-id" -ResourceGroup "rg-cost-optimizer"
+```
+
+### Option 2: Simple Batch Script  
+```cmd
+# For basic deployments
+scripts\deploy_phase1.bat "your-subscription-id" "rg-cost-optimizer"
+```
+
+**For detailed Windows setup instructions, see [Windows Quick Start Guide](docs/windows_quick_start.md)**
 
 ## Features
 
