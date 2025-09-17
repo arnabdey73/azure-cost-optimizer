@@ -210,3 +210,214 @@ resource "azurerm_management_group_policy_assignment" "mg_vm_size_restrictions" 
     }
   })
 }
+
+# Advanced Cost Governance Policies
+
+# Policy Definition: Enforce Cost Center Allocation
+resource "azurerm_policy_definition" "enforce_cost_allocation_tags" {
+  count           = var.enable_azure_policy && var.enable_cost_guardrails ? 1 : 0
+  name            = "enforce-cost-allocation-tags"
+  policy_type     = "Custom"
+  mode            = "Indexed"
+  display_name    = "Enforce Cost Allocation Tags"
+  description     = "Enforces that resources have proper tags for cost allocation and chargeback"
+  management_group_id = var.management_group_id != "" ? var.management_group_id : null
+
+  policy_rule = jsonencode({
+    if = {
+      allOf = [
+        {
+          field = "type"
+          in = [
+            "Microsoft.Compute/virtualMachines",
+            "Microsoft.Storage/storageAccounts", 
+            "Microsoft.Web/sites",
+            "Microsoft.Sql/servers",
+            "Microsoft.DocumentDB/databaseAccounts",
+            "Microsoft.KeyVault/vaults",
+            "Microsoft.Network/applicationGateways"
+          ]
+        }
+      ]
+    }
+    then = {
+      effect = "deny"
+      details = {
+        type = "Microsoft.Resources/tags"
+        requiredTags = ["CostCenter", "Project", "Environment", "Owner"]
+      }
+    }
+  })
+
+  parameters = jsonencode({
+    requiredTags = {
+      type = "Array"
+      metadata = {
+        displayName = "Required Cost Allocation Tags"
+        description = "List of tags required for cost allocation"
+      }
+      defaultValue = ["CostCenter", "Project", "Environment", "Owner"]
+    }
+  })
+}
+
+# Policy Definition: Prevent High-Cost Resource Deployment
+resource "azurerm_policy_definition" "prevent_high_cost_resources" {
+  count           = var.enable_azure_policy && var.enable_cost_guardrails ? 1 : 0
+  name            = "prevent-high-cost-resources"
+  policy_type     = "Custom"
+  mode            = "Indexed"
+  display_name    = "Prevent High-Cost Resource Deployment"
+  description     = "Prevents deployment of resources that exceed cost thresholds"
+  management_group_id = var.management_group_id != "" ? var.management_group_id : null
+
+  policy_rule = jsonencode({
+    if = {
+      anyOf = [
+        {
+          allOf = [
+            {
+              field = "type"
+              equals = "Microsoft.Compute/virtualMachines"
+            },
+            {
+              field = "Microsoft.Compute/virtualMachines/hardwareProfile.vmSize"
+              in = [
+                "Standard_E64s_v3",
+                "Standard_E64s_v4", 
+                "Standard_M128s",
+                "Standard_M128ms",
+                "Standard_GS5"
+              ]
+            }
+          ]
+        },
+        {
+          allOf = [
+            {
+              field = "type"
+              equals = "Microsoft.Storage/storageAccounts"
+            },
+            {
+              field = "Microsoft.Storage/storageAccounts/sku.name"
+              in = ["Premium_LRS", "Premium_ZRS"]
+            }
+          ]
+        }
+      ]
+    }
+    then = {
+      effect = "deny"
+    }
+  })
+}
+
+# Policy Definition: Auto-Tag Resources with Cost Center
+resource "azurerm_policy_definition" "auto_tag_cost_center" {
+  count           = var.enable_azure_policy ? 1 : 0
+  name            = "auto-tag-cost-center"
+  policy_type     = "Custom"
+  mode            = "Indexed"
+  display_name    = "Auto-Tag Resources with Cost Center"
+  description     = "Automatically tags resources with cost center based on resource group tags"
+  management_group_id = var.management_group_id != "" ? var.management_group_id : null
+
+  policy_rule = jsonencode({
+    if = {
+      allOf = [
+        {
+          field = "type"
+          notEquals = "Microsoft.Resources/resourceGroups"
+        },
+        {
+          field = "tags['CostCenter']"
+          exists = "false"
+        }
+      ]
+    }
+    then = {
+      effect = "modify"
+      details = {
+        roleDefinitionIds = [
+          "/providers/microsoft.authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c"
+        ]
+        operations = [
+          {
+            operation = "addOrReplace"
+            field = "tags['CostCenter']"
+            value = "[resourceGroup().tags['CostCenter']]"
+          }
+        ]
+      }
+    }
+  })
+}
+
+# Policy Definition: Enforce Resource Naming Convention for Cost Tracking
+resource "azurerm_policy_definition" "enforce_cost_tracking_naming" {
+  count           = var.enable_azure_policy && var.resource_governance_rules.enforce_resource_naming ? 1 : 0
+  name            = "enforce-cost-tracking-naming"
+  policy_type     = "Custom"
+  mode            = "Indexed" 
+  display_name    = "Enforce Resource Naming for Cost Tracking"
+  description     = "Enforces naming conventions that include cost center information"
+  management_group_id = var.management_group_id != "" ? var.management_group_id : null
+
+  policy_rule = jsonencode({
+    if = {
+      anyOf = [
+        {
+          field = "type"
+          equals = "Microsoft.Compute/virtualMachines"
+        },
+        {
+          field = "type"
+          equals = "Microsoft.Storage/storageAccounts"
+        }
+      ]
+    }
+    then = {
+      effect = "deny"
+      details = {
+        type = "Microsoft.Resources/resourceNaming"
+        pattern = "[concat(parameters('costCenterPrefix'), '-', field('name'))]"
+      }
+    }
+  })
+
+  parameters = jsonencode({
+    costCenterPrefix = {
+      type = "String"
+      metadata = {
+        displayName = "Cost Center Prefix"
+        description = "Required cost center prefix for resource names"
+      }
+    }
+  })
+}
+
+# Policy Assignment: Cost Allocation Tags (Subscription Level)
+resource "azurerm_subscription_policy_assignment" "enforce_cost_allocation_tags" {
+  count                = var.enable_azure_policy && var.enable_cost_guardrails ? length(var.target_subscriptions) : 0
+  name                 = "enforce-cost-allocation-tags-${count.index}"
+  subscription_id      = "/subscriptions/${var.target_subscriptions[count.index]}"
+  policy_definition_id = azurerm_policy_definition.enforce_cost_allocation_tags[0].id
+  display_name        = "Enforce Cost Allocation Tags"
+  description         = "Enforces cost allocation tags for proper chargeback"
+
+  parameters = jsonencode({
+    requiredTags = {
+      value = [for tag_config in var.required_tags : tag_config.tag_name]
+    }
+  })
+}
+
+# Policy Assignment: High-Cost Resource Prevention (Management Group Level)
+resource "azurerm_management_group_policy_assignment" "prevent_high_cost_resources" {
+  count                = var.enable_azure_policy && var.enable_cost_guardrails && var.management_group_id != "" ? 1 : 0
+  name                 = "prevent-high-cost-resources"
+  management_group_id  = var.management_group_id
+  policy_definition_id = azurerm_policy_definition.prevent_high_cost_resources[0].id
+  display_name        = "Prevent High-Cost Resource Deployment"
+  description         = "Organization-wide prevention of high-cost resource deployment"
+}

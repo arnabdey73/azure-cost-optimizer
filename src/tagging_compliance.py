@@ -39,6 +39,30 @@ class TaggingPolicy:
     environment_values: List[str]
     exclude_resource_types: List[str]
 
+@dataclass
+class CostAllocation:
+    """Data class for cost allocation information."""
+    cost_center: str
+    project: str
+    environment: str
+    monthly_cost: float
+    daily_average: float
+    resource_count: int
+    compliance_percentage: float
+    unallocated_cost: float
+
+@dataclass 
+class GovernanceViolation:
+    """Data class for governance policy violations."""
+    resource_id: str
+    resource_name: str
+    violation_type: str
+    policy_name: str
+    severity: str  # low, medium, high, critical
+    description: str
+    remediation_action: str
+    estimated_cost_impact: float
+
 class TaggingComplianceChecker:
     """
     Comprehensive tagging compliance checker for Azure resources.
@@ -48,6 +72,8 @@ class TaggingComplianceChecker:
     - Cost allocation by tags for chargeback
     - Governance policy enforcement
     - Automated tag recommendations
+    - Cost center budget monitoring
+    - Resource governance rule validation
     - Compliance scoring and reporting
     """
     
@@ -404,6 +430,330 @@ class TaggingComplianceChecker:
         }
         
         return cost_estimates.get(resource_type, 10.0)  # Default estimate
+
+    async def check_cost_center_compliance(self, cost_centers: Dict[str, Dict]) -> Dict[str, Any]:
+        """
+        Check compliance with cost center governance rules.
+        
+        Args:
+            cost_centers: Cost center definitions from configuration
+            
+        Returns:
+            Dictionary with cost center compliance results
+        """
+        compliance_results = {
+            "compliant_cost_centers": [],
+            "non_compliant_cost_centers": [],
+            "violations": [],
+            "cost_allocation_summary": {}
+        }
+        
+        try:
+            for cost_center_id, config in cost_centers.items():
+                logger.info(f"Checking compliance for cost center: {cost_center_id}")
+                
+                # Get resources tagged with this cost center
+                resources = await self._get_resources_by_cost_center(cost_center_id)
+                
+                # Check budget compliance
+                monthly_spend = await self._get_cost_center_monthly_spend(cost_center_id)
+                budget_limit = config.get("monthly_budget", 0)
+                
+                violations = []
+                
+                # Budget compliance check
+                if monthly_spend > budget_limit:
+                    violations.append(GovernanceViolation(
+                        resource_id=f"cost-center-{cost_center_id}",
+                        resource_name=f"Cost Center {cost_center_id}",
+                        violation_type="budget_exceeded",
+                        policy_name="Monthly Budget Limit",
+                        severity="high" if monthly_spend > budget_limit * 1.2 else "medium",
+                        description=f"Monthly spend ${monthly_spend:.2f} exceeds budget ${budget_limit:.2f}",
+                        remediation_action="Review resource usage and optimize costs",
+                        estimated_cost_impact=monthly_spend - budget_limit
+                    ))
+                
+                # Service restrictions check
+                if "allowed_services" in config and config["allowed_services"]:
+                    for resource in resources:
+                        resource_provider = resource["type"].split("/")[0]
+                        if resource_provider not in config["allowed_services"]:
+                            violations.append(GovernanceViolation(
+                                resource_id=resource["id"],
+                                resource_name=resource["name"],
+                                violation_type="unauthorized_service",
+                                policy_name="Allowed Services Policy",
+                                severity="medium",
+                                description=f"Resource type {resource['type']} not allowed for cost center",
+                                remediation_action="Move resource to appropriate cost center or get approval",
+                                estimated_cost_impact=resource.get("estimated_monthly_cost", 50.0)
+                            ))
+                
+                # Location restrictions check  
+                if "restricted_locations" in config and config["restricted_locations"]:
+                    for resource in resources:
+                        if resource["location"] in config["restricted_locations"]:
+                            violations.append(GovernanceViolation(
+                                resource_id=resource["id"],
+                                resource_name=resource["name"],
+                                violation_type="restricted_location",
+                                policy_name="Location Restriction Policy",
+                                severity="low",
+                                description=f"Resource in restricted location {resource['location']}",
+                                remediation_action="Consider moving to allowed regions for cost optimization",
+                                estimated_cost_impact=resource.get("estimated_monthly_cost", 25.0) * 0.3
+                            ))
+                
+                # Store results
+                if violations:
+                    compliance_results["non_compliant_cost_centers"].append({
+                        "cost_center_id": cost_center_id,
+                        "violations": violations,
+                        "monthly_spend": monthly_spend,
+                        "budget_limit": budget_limit
+                    })
+                    compliance_results["violations"].extend(violations)
+                else:
+                    compliance_results["compliant_cost_centers"].append({
+                        "cost_center_id": cost_center_id,
+                        "monthly_spend": monthly_spend,
+                        "budget_limit": budget_limit,
+                        "compliance_score": 100.0
+                    })
+                
+                compliance_results["cost_allocation_summary"][cost_center_id] = {
+                    "monthly_spend": monthly_spend,
+                    "budget_limit": budget_limit,
+                    "budget_utilization": (monthly_spend / budget_limit * 100) if budget_limit > 0 else 0,
+                    "resource_count": len(resources)
+                }
+        
+        except Exception as e:
+            logger.error(f"Error checking cost center compliance: {e}")
+        
+        return compliance_results
+
+    async def validate_resource_governance_rules(self, governance_rules: Dict[str, Any]) -> List[GovernanceViolation]:
+        """
+        Validate resources against governance rules.
+        
+        Args:
+            governance_rules: Resource governance configuration
+            
+        Returns:
+            List of governance violations
+        """
+        violations = []
+        
+        try:
+            for subscription_id in self.target_subscriptions:
+                logger.info(f"Validating governance rules for subscription: {subscription_id}")
+                
+                # Get all resources in subscription
+                resource_client = self._get_resource_client(subscription_id)
+                resources = resource_client.resources.list()
+                
+                for resource in resources:
+                    # Check VM size restrictions
+                    if (resource.type == "Microsoft.Compute/virtualMachines" and 
+                        governance_rules.get("max_vm_size")):
+                        
+                        # This would need actual VM details, simplified for demo
+                        if self._is_vm_oversized(resource, governance_rules["max_vm_size"]):
+                            violations.append(GovernanceViolation(
+                                resource_id=resource.id,
+                                resource_name=resource.name,
+                                violation_type="oversized_vm",
+                                policy_name="VM Size Restrictions",
+                                severity="medium",
+                                description=f"VM exceeds maximum allowed size {governance_rules['max_vm_size']}",
+                                remediation_action="Resize VM to comply with policy",
+                                estimated_cost_impact=200.0  # Estimated monthly savings
+                            ))
+                    
+                    # Check allowed locations
+                    if (governance_rules.get("allowed_resource_locations") and 
+                        resource.location not in governance_rules["allowed_resource_locations"]):
+                        
+                        violations.append(GovernanceViolation(
+                            resource_id=resource.id,
+                            resource_name=resource.name,
+                            violation_type="disallowed_location",
+                            policy_name="Resource Location Policy",
+                            severity="low",
+                            description=f"Resource in disallowed location {resource.location}",
+                            remediation_action="Move resource to allowed location or request exception",
+                            estimated_cost_impact=50.0
+                        ))
+                    
+                    # Check required backup tags
+                    if governance_rules.get("require_backup_tags"):
+                        if not resource.tags or "BackupPolicy" not in resource.tags:
+                            violations.append(GovernanceViolation(
+                                resource_id=resource.id,
+                                resource_name=resource.name,
+                                violation_type="missing_backup_tag",
+                                policy_name="Backup Tagging Policy",
+                                severity="low",
+                                description="Resource missing required BackupPolicy tag",
+                                remediation_action="Add BackupPolicy tag with appropriate value",
+                                estimated_cost_impact=0.0
+                            ))
+                    
+                    # Check resource naming conventions
+                    if governance_rules.get("enforce_resource_naming"):
+                        if not self._validate_resource_naming(resource.name, resource.type):
+                            violations.append(GovernanceViolation(
+                                resource_id=resource.id,
+                                resource_name=resource.name,
+                                violation_type="naming_convention",
+                                policy_name="Resource Naming Convention",
+                                severity="low",
+                                description="Resource name doesn't follow naming convention",
+                                remediation_action="Rename resource to follow naming standards",
+                                estimated_cost_impact=0.0
+                            ))
+        
+        except Exception as e:
+            logger.error(f"Error validating governance rules: {e}")
+        
+        return violations
+
+    async def get_cost_optimization_opportunities(self, 
+                                                compliance_results: Dict[str, List[TagCompliance]],
+                                                governance_violations: List[GovernanceViolation]) -> Dict[str, Any]:
+        """
+        Identify cost optimization opportunities from compliance and governance data.
+        
+        Args:
+            compliance_results: Tagging compliance results
+            governance_violations: Governance violation results
+            
+        Returns:
+            Dictionary with cost optimization opportunities
+        """
+        opportunities = {
+            "immediate_savings": [],
+            "medium_term_savings": [],
+            "long_term_savings": [],
+            "total_potential_savings": 0.0
+        }
+        
+        try:
+            # Analyze governance violations for cost impact
+            for violation in governance_violations:
+                opportunity = {
+                    "type": violation.violation_type,
+                    "resource_id": violation.resource_id,
+                    "resource_name": violation.resource_name,
+                    "estimated_monthly_savings": violation.estimated_cost_impact,
+                    "effort": self._get_remediation_effort(violation.violation_type),
+                    "description": violation.description,
+                    "action": violation.remediation_action
+                }
+                
+                # Categorize by effort/timeline
+                if opportunity["effort"] == "low":
+                    opportunities["immediate_savings"].append(opportunity)
+                elif opportunity["effort"] == "medium":
+                    opportunities["medium_term_savings"].append(opportunity)
+                else:
+                    opportunities["long_term_savings"].append(opportunity)
+                
+                opportunities["total_potential_savings"] += violation.estimated_cost_impact
+            
+            # Analyze tagging compliance for allocation opportunities
+            untagged_cost = 0.0
+            for subscription_results in compliance_results.values():
+                for compliance in subscription_results:
+                    if compliance.missing_required_tags:
+                        untagged_cost += compliance.estimated_monthly_cost
+            
+            if untagged_cost > 0:
+                opportunities["immediate_savings"].append({
+                    "type": "improve_cost_allocation",
+                    "resource_id": "untagged-resources",
+                    "resource_name": "Untagged Resources",
+                    "estimated_monthly_savings": 0.0,  # No direct savings, but improves visibility
+                    "effort": "low",
+                    "description": f"${untagged_cost:.2f} in monthly costs from untagged resources",
+                    "action": "Add required tags for proper cost allocation and chargeback"
+                })
+        
+        except Exception as e:
+            logger.error(f"Error identifying cost optimization opportunities: {e}")
+        
+        return opportunities
+
+    def _get_remediation_effort(self, violation_type: str) -> str:
+        """Get effort level required for remediation."""
+        effort_mapping = {
+            "missing_backup_tag": "low",
+            "naming_convention": "low", 
+            "disallowed_location": "high",
+            "oversized_vm": "medium",
+            "unauthorized_service": "high",
+            "restricted_location": "medium",
+            "budget_exceeded": "medium"
+        }
+        return effort_mapping.get(violation_type, "medium")
+
+    def _is_vm_oversized(self, resource: Any, max_size: str) -> bool:
+        """Check if VM exceeds maximum allowed size."""
+        # This is a simplified check - in practice, you'd need to get VM details
+        # and compare against size hierarchy
+        return False  # Placeholder
+
+    def _validate_resource_naming(self, resource_name: str, resource_type: str) -> bool:
+        """Validate resource naming convention."""
+        # Implement your naming convention logic here
+        return True  # Placeholder
+
+    async def _get_resources_by_cost_center(self, cost_center_id: str) -> List[Dict]:
+        """Get all resources tagged with specific cost center."""
+        resources = []
+        
+        for subscription_id in self.target_subscriptions:
+            try:
+                resource_client = self._get_resource_client(subscription_id)
+                subscription_resources = resource_client.resources.list(
+                    filter=f"tagName eq 'CostCenter' and tagValue eq '{cost_center_id}'"
+                )
+                
+                for resource in subscription_resources:
+                    resources.append({
+                        "id": resource.id,
+                        "name": resource.name,
+                        "type": resource.type,
+                        "location": resource.location,
+                        "tags": resource.tags or {},
+                        "estimated_monthly_cost": self._estimate_resource_cost(resource.type)
+                    })
+            
+            except Exception as e:
+                logger.error(f"Error getting resources for cost center {cost_center_id}: {e}")
+        
+        return resources
+
+    async def _get_cost_center_monthly_spend(self, cost_center_id: str) -> float:
+        """Get monthly spend for a specific cost center."""
+        total_spend = 0.0
+        
+        try:
+            # This would use Cost Management API to get actual spend
+            # Simplified implementation for demo
+            for subscription_id in self.target_subscriptions:
+                cost_client = self._get_cost_management_client(subscription_id)
+                
+                # Query would filter by CostCenter tag
+                # For now, return placeholder value
+                total_spend += 1000.0  # Placeholder
+        
+        except Exception as e:
+            logger.error(f"Error getting monthly spend for cost center {cost_center_id}: {e}")
+        
+        return total_spend
     
     def generate_compliance_report(self, 
                                  compliance_results: Dict[str, List[TagCompliance]],

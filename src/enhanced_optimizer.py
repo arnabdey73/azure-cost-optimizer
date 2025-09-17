@@ -132,7 +132,11 @@ class EnhancedCostOptimizer:
         # Generate recommendations
         self._generate_recommendations()
         
-        # Send alerts for significant findings
+        # Generate governance report
+        governance_report = self._generate_governance_report()
+        self.optimization_results["governance_report"] = governance_report
+        
+        # Send alerts for significant findings (including governance alerts)
         if self.notification_manager:
             await self._send_alerts()
         
@@ -142,6 +146,11 @@ class EnhancedCostOptimizer:
         
         # Save results
         self._save_results()
+        
+        # Log governance summary
+        if "governance_compliance_score" in self.optimization_results:
+            compliance_score = self.optimization_results["governance_compliance_score"]
+            logger.info(f"Cost governance compliance score: {compliance_score:.1f}%")
         
         logger.info(f"Comprehensive analysis completed. Found ${self.optimization_results['total_potential_savings']:,.2f} in potential savings")
         return self.optimization_results
@@ -313,25 +322,70 @@ class EnhancedCostOptimizer:
         return size_gb * rate
     
     async def _check_policy_compliance(self):
-        """Check Azure Policy compliance and tagging compliance across subscriptions."""
+        """Check Azure Policy compliance, tagging compliance, and cost governance."""
         if not self.config.policy.enable_azure_policy:
             return
         
-        logger.info("Checking Azure Policy compliance and tagging compliance...")
+        logger.info("Checking Azure Policy compliance, tagging compliance, and cost governance...")
         
         try:
+            from src.tagging_compliance import TaggingComplianceChecker
+            
             violations = []
             tagging_violations = []
+            governance_violations = []
             target_subscriptions = self.config.target_subscriptions or [self.config.subscription_id]
+            
+            # Initialize tagging compliance checker for enhanced governance
+            compliance_checker = TaggingComplianceChecker(
+                primary_subscription_id=self.config.subscription_id,
+                target_subscriptions=target_subscriptions
+            )
             
             # Define required tags from policy configuration
             required_tags = self.config.policy.required_tags or [
                 "CostCenter", "Environment", "Owner", "Project", "BusinessUnit"
             ]
             
+            # Check cost center compliance if configured
+            cost_centers = getattr(self.config, 'cost_centers', {})
+            if cost_centers:
+                logger.info("Checking cost center compliance...")
+                cost_center_compliance = await compliance_checker.check_cost_center_compliance(cost_centers)
+                
+                self.optimization_results["cost_center_compliance"] = cost_center_compliance
+                
+                # Add cost center violations to main violations list
+                governance_violations.extend(cost_center_compliance.get("violations", []))
+            
+            # Check resource governance rules
+            governance_rules = getattr(self.config, 'resource_governance_rules', {})
+            if governance_rules:
+                logger.info("Validating resource governance rules...")
+                resource_violations = await compliance_checker.validate_resource_governance_rules(governance_rules)
+                governance_violations.extend(resource_violations)
+            
+            # Enhanced tagging compliance check
+            logger.info("Performing enhanced tagging compliance analysis...")
+            compliance_results = await compliance_checker.get_multi_subscription_compliance()
+            
+            # Get cost allocation analysis
+            end_date = datetime.utcnow()
+            start_date = end_date - timedelta(days=30)
+            cost_allocation = await compliance_checker.get_cost_allocation_by_tags(
+                start_date=start_date.strftime("%Y-%m-%d"),
+                end_date=end_date.strftime("%Y-%m-%d"),
+                tag_name="CostCenter"
+            )
+            
+            # Identify cost optimization opportunities from governance data
+            optimization_opportunities = await compliance_checker.get_cost_optimization_opportunities(
+                compliance_results, governance_violations
+            )
+            
             for subscription_id in target_subscriptions:
                 try:
-                    # Check Azure Policy compliance
+                    # Check Azure Policy compliance (existing logic)
                     compliance_data = self.azure_client.check_policy_compliance(subscription_id)
                     
                     if compliance_data.get("non_compliant_resources", 0) > 0:
@@ -343,7 +397,7 @@ class EnhancedCostOptimizer:
                         }
                         violations.append(violation)
                     
-                    # Check tagging compliance
+                    # Check tagging compliance (existing logic)
                     tagging_compliance = self.azure_client.check_tagging_compliance(
                         subscription_id, required_tags
                     )
@@ -361,15 +415,97 @@ class EnhancedCostOptimizer:
                 except Exception as e:
                     logger.error(f"Error checking compliance for subscription {subscription_id}: {e}")
             
+            # Store all compliance and governance results
             self.optimization_results["policy_violations"] = violations
             self.optimization_results["tagging_violations"] = tagging_violations
+            self.optimization_results["governance_violations"] = governance_violations
+            self.optimization_results["enhanced_compliance_results"] = compliance_results
+            self.optimization_results["cost_allocation_analysis"] = cost_allocation
+            self.optimization_results["cost_optimization_opportunities"] = optimization_opportunities
+            
+            # Calculate governance compliance score
+            total_violations = len(violations) + len(tagging_violations) + len(governance_violations)
+            total_resources = sum([v.get("total_resources", 0) for v in tagging_violations])
+            
+            if total_resources > 0:
+                governance_score = max(0, 100 - (total_violations / total_resources * 100))
+                self.optimization_results["governance_compliance_score"] = governance_score
+            
+            # Add potential savings from governance opportunities
+            governance_savings = optimization_opportunities.get("total_potential_savings", 0)
+            self.optimization_results["total_potential_savings"] += governance_savings
             
             logger.info(f"Found policy violations in {len(violations)} subscriptions")
             logger.info(f"Found tagging violations in {len(tagging_violations)} subscriptions")
+            logger.info(f"Found {len(governance_violations)} governance violations")
+            logger.info(f"Identified ${governance_savings:,.2f} in governance-related potential savings")
             
         except Exception as e:
             logger.error(f"Error checking policy compliance: {e}")
             raise
+    
+    def _generate_governance_alerts(self) -> List[Dict[str, Any]]:
+        """Generate cost governance alerts based on compliance results."""
+        alerts = []
+        
+        # Check governance violations for critical alerts
+        governance_violations = self.optimization_results.get("governance_violations", [])
+        for violation in governance_violations[:10]:  # Top 10 critical violations
+            if violation.severity == "critical":
+                alerts.append({
+                    "type": "governance_critical",
+                    "title": f"Critical Cost Governance Violation",
+                    "description": violation.description,
+                    "resource": violation.resource_id,
+                    "recommended_action": violation.recommended_action,
+                    "potential_impact": violation.estimated_cost_impact,
+                    "severity": "high"
+                })
+        
+        # Check budget compliance
+        compliance_score = self.optimization_results.get("governance_compliance_score", 100)
+        if compliance_score < 80:
+            alerts.append({
+                "type": "governance_score",
+                "title": "Low Cost Governance Compliance Score",
+                "description": f"Governance compliance is at {compliance_score:.1f}%, below the recommended 80%",
+                "recommended_action": "Review and address cost governance violations",
+                "severity": "medium"
+            })
+        
+        # Check for high-impact cost optimization opportunities
+        opportunities = self.optimization_results.get("cost_optimization_opportunities", {})
+        high_impact_savings = opportunities.get("high_impact_resources", [])
+        if high_impact_savings:
+            total_high_impact = sum([r.get("potential_savings", 0) for r in high_impact_savings])
+            alerts.append({
+                "type": "cost_opportunity",
+                "title": "High-Impact Cost Optimization Opportunities",
+                "description": f"${total_high_impact:,.2f} in potential monthly savings from {len(high_impact_savings)} resources",
+                "recommended_action": "Prioritize optimization of high-impact resources",
+                "severity": "medium"
+            })
+        
+        return alerts
+    
+    def _generate_governance_report(self) -> Dict[str, Any]:
+        """Generate comprehensive cost governance report."""
+        return {
+            "governance_summary": {
+                "compliance_score": self.optimization_results.get("governance_compliance_score", 0),
+                "total_violations": len(self.optimization_results.get("governance_violations", [])),
+                "critical_violations": len([v for v in self.optimization_results.get("governance_violations", []) if v.severity == "critical"]),
+                "total_potential_savings": self.optimization_results.get("cost_optimization_opportunities", {}).get("total_potential_savings", 0)
+            },
+            "cost_allocation": {
+                "compliant_resources": self.optimization_results.get("cost_allocation_analysis", {}).get("compliant_resources", 0),
+                "total_resources": self.optimization_results.get("cost_allocation_analysis", {}).get("total_resources", 0),
+                "missing_tags": self.optimization_results.get("cost_allocation_analysis", {}).get("missing_tags", [])
+            },
+            "governance_violations": self.optimization_results.get("governance_violations", [])[:20],  # Top 20 violations
+            "optimization_opportunities": self.optimization_results.get("cost_optimization_opportunities", {}),
+            "alerts": self._generate_governance_alerts()
+        }
     
     async def _analyze_cost_allocation(self, start_date: str, end_date: str):
         """Analyze cost allocation by tags for chargeback reporting."""
@@ -519,7 +655,25 @@ class EnhancedCostOptimizer:
                 await self.notification_manager.send_alert(alert)
                 alerts_sent += 1
         
-        logger.info(f"Sent {alerts_sent} alert notifications")
+        # Send governance alerts
+        governance_alerts = self._generate_governance_alerts()
+        for alert in governance_alerts:
+            if alert["severity"] in ["high", "critical"]:
+                governance_alert = {
+                    "type": "governance_violation",
+                    "title": alert["title"],
+                    "description": alert["description"],
+                    "severity": alert["severity"],
+                    "recommended_action": alert.get("recommended_action", ""),
+                    "resource_id": alert.get("resource", ""),
+                    "potential_impact": alert.get("potential_impact", 0),
+                    "timestamp": datetime.now().isoformat()
+                }
+                
+                await self.notification_manager.send_alert(governance_alert)
+                alerts_sent += 1
+        
+        logger.info(f"Sent {alerts_sent} alert notifications (including governance alerts)")
     
     async def _execute_automated_actions(self):
         """Execute automated optimization actions if enabled."""
